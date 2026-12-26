@@ -219,7 +219,9 @@ class Scratch3SensingBlocks {
         const position = util.target.getWorldPosition();
         const dx = position[0] - targetX;
         const dy = position[1] - targetY;
-        return Math.sqrt((dx * dx) + (dy * dy));
+        // Either endpoint may be beyond a container's perspective horizon.
+        const distance = Math.sqrt((dx * dx) + (dy * dy));
+        return Number.isFinite(distance) ? distance : 10000;
     }
 
     setDragMode (args, util) {

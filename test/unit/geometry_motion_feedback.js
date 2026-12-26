@@ -2,8 +2,10 @@ const test = require('tap').test;
 const VM = require('../../src/virtual-machine');
 const Sprite = require('../../src/sprites/sprite');
 const Renderer = require('../fixtures/component-renderer');
+const Containers = require('../../src/extensions/scratch3_containers');
+const ContainerOption = require('../../src/util/container-option');
 
-const setup = () => {
+const setup = (nested = false) => {
     const vm = new VM();
     const renderer = new Renderer();
     renderer.setDrawableContainerPaths = () => {};
@@ -19,19 +21,25 @@ const setup = () => {
         return target;
     };
     add('Stage').isStage = true;
-    const target = add('A//Sprite');
+    const target = add(nested ? 'A//B//Sprite' : 'A//Sprite');
     const marker = add('Marker');
     marker.setXY(0, 150);
     vm.setSpriteFolderContainer('A', true);
-    vm.setSpriteContainerGeometry('A', {frame: {x: 0, y: 0, width: 100, height: 60},
-        perspective: [[20, 0], [-20, 0], [0, 0], [0, 0]]});
+    if (nested) {
+        vm.setSpriteFolderContainer('A//B', true);
+        vm.setSpriteContainerTransform('A', {direction: 45});
+        vm.setSpriteContainerTransform('A//B', {direction: 60});
+    } else {
+        vm.setSpriteContainerGeometry('A', {frame: {x: 0, y: 0, width: 100, height: 60},
+            perspective: [[20, 0], [-20, 0], [0, 0], [0, 0]]});
+    }
     vm.extensionManager.loadExtensionIdSync('containers');
     return {vm, target};
 };
 
-for (const enabled of [false, true]) {
-    test(`unprojectable motion warns at its block and continues with compiler=${enabled}`, t => {
-        const {vm, target} = setup();
+for (const [enabled, nested] of [[false, false], [true, false], [false, true], [true, true]]) {
+    test(`unprojectable motion warns and continues with compiler=${enabled}, nested=${nested}`, t => {
+        const {vm, target} = setup(nested);
         const previousDocument = global.document;
         global.document = {hidden: true};
         t.teardown(() => {
@@ -41,7 +49,7 @@ for (const enabled of [false, true]) {
         });
         vm.setCompilerOptions({enabled});
         for (const [opcode, args, fields = {}, collapsed = false] of [
-            ['containers_goToWorldXY', {X: 0, Y: 150}],
+            ['containers_goToWorldXY', nested ? {X: 30, Y: 40} : {X: 0, Y: 150}],
             ['containers_setWorldProperty', {VALUE: 150}, {PROPERTY: 'y'}],
             ['motion_goto', {TO: 'Marker'}],
             ['motion_glideto', {TO: 'Marker', SECS: 10}],
@@ -50,7 +58,7 @@ for (const enabled of [false, true]) {
             ['containers_setWorldProperty', {VALUE: 45}, {PROPERTY: 'direction'}, true]
         ]) {
             vm.runtime.logger.clear();
-            vm.setSpriteContainerStretch('A', {x: collapsed ? 0 : 100, y: 100});
+            vm.setSpriteContainerStretch('A', {x: nested || collapsed ? 0 : 100, y: 100});
             target.setXY(0, 0);
             target.setDirection(90);
             target.getBounds = () => ({left: -300, right: -200, bottom: -5, top: 5});
@@ -99,5 +107,36 @@ test('coordinate queries and local recovery remain quiet; successful world movem
     t.ok(Math.abs(target.getWorldPosition()[1] - 30) < 1e-6);
     t.same(vm.runtime.logger.getEntries(), [], 'low-level operations and queries do not log');
     vm.quit();
+    t.end();
+});
+
+test('collapsed axes stay singular across nested rotations, including named and relative reporters', t => {
+    const {vm, target} = setup(true);
+    t.teardown(() => vm.quit());
+    const extension = new Containers(vm.runtime);
+    target.setXY(3, 4);
+    target.setDirection(17);
+    for (const stretch of [{x: 0, y: 100}, {x: 100, y: 0}]) {
+        vm.setSpriteContainerStretch('A', stretch);
+        t.equal(target.setWorldPosition(30, 40), false);
+        t.equal(target.setWorldDirection(45), false);
+        t.same([target.x, target.y, target.direction], [3, 4, 17]);
+        for (const space of ['A//B', ContainerOption.SELF]) {
+            for (const property of ['x', 'y', 'direction']) {
+                t.equal(extension.targetProperty({SPACE: space, PROPERTY: property, TARGET: 'Marker'}, {target}), 0);
+            }
+            const point = {FROM: ContainerOption.STAGE, TO: space, X: 30, Y: 40, COORDINATE: 'x'};
+            t.equal(extension.convertPoint(point, {target}), 0);
+        }
+    }
+    t.same(vm.runtime.logger.getEntries(), [], 'queries and low-level setters remain quiet');
+    vm.setSpriteContainerStretch('A', {x: -100, y: 100});
+    for (const path of ['A', 'A//B']) vm.setSpriteContainerTransform(path, {size: 0.01});
+    const world = target.getWorldPosition();
+    target.setXY(0, 0);
+    t.ok(target.setWorldPosition(...world), 'tiny but invertible mirrored transforms still work');
+    t.ok(Math.abs(target.x - 3) < 1e-8 && Math.abs(target.y - 4) < 1e-8);
+    t.ok(target.setWorldDirection(45));
+    t.ok(Math.abs(target.getWorldDirection() - 45) < 1e-8);
     t.end();
 });

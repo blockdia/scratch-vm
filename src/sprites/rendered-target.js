@@ -209,22 +209,37 @@ class RenderedTarget extends Target {
     setComponent (config) {
         if (this.isStage) throw new Error('The stage cannot be a component');
         const next = ComponentModel.normalize(config, this.getCostumes());
-        if (this.renderer && !this.renderer.createDrawableGroup) {
+        if (this.renderer && (!this.renderer.createDrawableGroup || !this.renderer.destroyDrawableGroup)) {
             throw new Error('Components require a renderer with drawable group support');
         }
         const order = this.getLayerOrder();
-        if (this.componentController) this.componentController.dispose();
-        else if (this.renderer && this.drawableID !== null) {
-            this.renderer.destroyDrawable(this.drawableID, StageLayering.SPRITE_LAYER);
-        }
+        // Keep the existing drawable alive until the replacement group is usable.
+        // A failed SB3 component must still be able to render as a plain sprite.
+        const previous = {
+            component: this.component,
+            componentError: this.componentError,
+            componentController: this.componentController,
+            drawableID: this.drawableID
+        };
         this.component = next;
         this.componentError = null;
-        this.componentController = new ComponentController(this);
-        this.componentController.sync();
-        if (this.renderer && order !== null) {
-            this.renderer.setDrawableGroupOrder(this.componentController.group, order === 0 ? -Infinity : order);
+        const controller = new ComponentController(this);
+        this.componentController = controller;
+        try {
+            controller.sync();
+            if (this.renderer && order !== null) {
+                this.renderer.setDrawableGroupOrder(controller.group, order === 0 ? -Infinity : order);
+            }
+            this.runtime.spriteContainers.sync(this);
+        } catch (error) {
+            Object.assign(this, previous);
+            controller.dispose();
+            throw error;
         }
-        this.runtime.spriteContainers.sync(this);
+        if (previous.componentController) previous.componentController.dispose();
+        else if (this.renderer && previous.drawableID !== null) {
+            this.renderer.destroyDrawable(previous.drawableID, StageLayering.SPRITE_LAYER);
+        }
         this.runtime.requestRedraw();
         this.runtime.requestTargetsUpdate(this);
     }
@@ -293,26 +308,15 @@ class RenderedTarget extends Target {
         return this.size * (matrix.sizeScale || 1);
     }
 
-    // Invert only the linear transform: container translation must not affect a heading.
+    // Nonlinear warps also need the position at which to invert the heading.
     setWorldDirection (direction) {
         if (this.isStage) return;
         if (!Number.isFinite(direction)) return false;
         const matrix = this._containerTransform || ContainerTransform.identity;
-        if (matrix.steps) {
-            const p = this.getWorldPosition();
-            const local = ContainerTransform.inverseDirection(matrix, direction, p[0], p[1]);
-            if (!Number.isFinite(local)) return false;
-            this.setDirection(local);
-            return true;
-        }
-        const angle = (90 - MathUtil.wrapClamp(direction, -179, 180)) * Math.PI / 180;
-        const x = Math.cos(angle);
-        const y = Math.sin(angle);
-        const det = (matrix[0] * matrix[3]) - (matrix[1] * matrix[2]);
-        const localX = ((matrix[3] * x) - (matrix[2] * y)) / det;
-        const localY = ((matrix[0] * y) - (matrix[1] * x)) / det;
-        if (!Number.isFinite(localX) || !Number.isFinite(localY)) return false;
-        this.setDirection(90 - (Math.atan2(localY, localX) * 180 / Math.PI));
+        const local = ContainerTransform.inverseDirection(matrix, MathUtil.wrapClamp(direction, -179, 180),
+            ...(matrix.steps ? this.getWorldPosition() : []));
+        if (!Number.isFinite(local)) return false;
+        this.setDirection(local);
         return true;
     }
 
@@ -496,23 +500,24 @@ class RenderedTarget extends Target {
     setNineSliceMargins (value, partName = null) {
         const margins = GraphicGeometry.margins(value);
         if (this.isStage || !margins) return;
-        if (this.component && partName === null) {
-            for (const part of this.component.parts) {
-                if (part.name !== 'thumb') this.setNineSliceMargins(value, part.name);
+        if (this.componentController) {
+            const parts = this.component.parts.filter(p =>
+                (partName === null ? p.name !== 'thumb' : p.name === partName));
+            if (!parts.length) return;
+            for (const part of parts) {
+                const costume = this.getCostumes()[this.getCostumeIndexByName(part.costume)];
+                if (costume) costume.nineSlice = {...margins};
             }
-            return;
+        } else {
+            const costume = this.getCostumes()[this.currentCostume];
+            if (partName !== null || !costume) return;
+            costume.nineSlice = margins;
         }
-        const part = this.component && this.component.parts.find(p => p.name === partName);
-        if (this.component && !part) return;
-        const index = part ? this.getCostumeIndexByName(part.costume) : this.currentCostume;
-        const costume = this.getCostumes()[index];
-        if (!costume) return;
-        costume.nineSlice = margins;
         // Costumes are shared by runtime clones; source borders follow the costume.
         for (const clone of this.sprite.clones) clone.updateAllDrawableProperties();
     }
 
-    syncDrawableGeometry (id, costume, offset = [0, 0], slice = true) {
+    syncDrawableGeometry (id, costume, offset = [0, 0], slice = true, frame = null) {
         if (!this.renderer) return;
         const nine = slice && this.nineSlice ?
             {left: 0, right: 0, top: 0, bottom: 0, ...costume.nineSlice, ...this.nineSlice} : null;
@@ -522,7 +527,7 @@ class RenderedTarget extends Target {
         else if (this.clipShape) throw new Error('Shape clipping requires an updated Blockdia renderer');
         if (this.renderer.updateDrawablePerspective) {
             this.renderer.updateDrawablePerspective(id, this.perspective ?
-                {frame: this.componentController ? this.getGraphicFrame() : null, corners: this.perspective} : null,
+                {frame, corners: this.perspective} : null,
             offset);
         } else if (this.perspective) throw new Error('Perspective requires an updated Blockdia renderer');
         const maskCostume = this.costumeMask &&
@@ -699,11 +704,13 @@ class RenderedTarget extends Target {
             index, 0, this.sprite.costumes.length - 1
         );
         if (this.renderer) {
-            const costume = this.sprite.costumes[this.currentCostume];
-            this.renderer.updateDrawableSkinId(this.drawableID, costume.skinId);
-            this.syncDrawableGeometry(this.drawableID, costume);
-
-            if (this.componentController) this.componentController.sync();
+            if (this.componentController) {
+                this.componentController.sync();
+            } else {
+                const costume = this.sprite.costumes[this.currentCostume];
+                this.renderer.updateDrawableSkinId(this.drawableID, costume.skinId);
+                this.syncDrawableGeometry(this.drawableID, costume);
+            }
             if (this.visible) {
                 this.emitVisualChange();
                 this.runtime.requestRedraw();
@@ -1345,7 +1352,10 @@ class RenderedTarget extends Target {
             newTarget.effects = JSON.parse(JSON.stringify(this.effects));
             newTarget.variables = this.duplicateVariables(newTarget.blocks);
             if (this.componentController) newTarget.setComponent(this.component);
-            else if (this.component) newTarget.component = ComponentModel.copy(this.component);
+            else if (this.component) {
+                newTarget.component = ComponentModel.copy(this.component);
+                newTarget.componentError = this.componentError;
+            }
             newTarget.updateAllDrawableProperties();
             return newTarget;
         });

@@ -68,7 +68,7 @@ class Stretch {
                 ...Object.fromEntries(Object.entries(block.arguments).filter(([key]) => key !== 'TARGET'))}});
         const items = values => values.map(([value, label]) => ({value, text: text(value, label)}));
         return {
-            id: 'stretch',
+            id: 'blockdiastretch',
             name: text('name', 'Stretch'),
             color1: '#4287F5',
             blocks: [
@@ -188,7 +188,7 @@ class Stretch {
     }
     parts () {
         const target = this.runtime.getEditingTarget();
-        const parts = target && target.component && target.component.parts.filter(p => p.name !== 'thumb');
+        const parts = target && target.componentController && target.component.parts.filter(p => p.name !== 'thumb');
         return parts && parts.length ? parts.map(p => ({value: p.name, text: text(`part_${p.name}`, p.name)})) :
             [{value: '', text: text('noParts', 'no component parts')}];
     }
@@ -228,7 +228,8 @@ class Stretch {
     }
     setPartBorders (args, util) {
         const target = util.target;
-        if (!target.component || !target.component.parts.some(p => p.name !== 'thumb' && p.name === args.PART)) return;
+        if (!target.componentController ||
+            !target.component.parts.some(p => p.name !== 'thumb' && p.name === args.PART)) return;
         target.setNineSliceMargins({left: Cast.toNumber(args.LEFT),
             right: Cast.toNumber(args.RIGHT),
             top: Cast.toNumber(args.TOP),
@@ -237,7 +238,8 @@ class Stretch {
     partBorder (args, util) {
         const target = util.target;
         if (!['left', 'right', 'top', 'bottom'].includes(args.BORDER)) return 0;
-        const part = target.component && target.component.parts.find(p => p.name !== 'thumb' && p.name === args.PART);
+        const part = target.componentController &&
+            target.component.parts.find(p => p.name !== 'thumb' && p.name === args.PART);
         if (!part) return 0;
         const costume = target.getCostumes()[target.getCostumeIndexByName(part.costume)];
         return costume && costume.nineSlice ? costume.nineSlice[args.BORDER] : 0;
@@ -265,7 +267,7 @@ class Stretch {
             const axis = args.DIMENSION === 'width' ? g.x : g.y;
             return axis.output[3] - axis.output[0];
         }
-        const part = target.component && target.component.parts.find(p => p.name !== 'thumb');
+        const part = target.componentController && target.component.parts.find(p => p.name !== 'thumb');
         const costume = target.getCostumes()[part ? target.getCostumeIndexByName(part.costume) : target.currentCostume];
         if (!costume || !target.renderer) return 0;
         const size = target.renderer.getSkinSize(costume.skinId);
@@ -283,7 +285,7 @@ class Stretch {
             return target.geometry && target.geometry.borders ?
                 target.geometry.borders[args.BORDER] : 0;
         }
-        const part = target.component && target.component.parts.find(p => p.name !== 'thumb');
+        const part = target.componentController && target.component.parts.find(p => p.name !== 'thumb');
         const costume = target.getCostumes()[part ? target.getCostumeIndexByName(part.costume) : target.currentCostume];
         return costume && costume.nineSlice ? costume.nineSlice[args.BORDER] : 0;
     }

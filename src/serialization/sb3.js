@@ -327,6 +327,14 @@ const getExtensionURLsToSave = (extensionIDs, runtime) => {
     return toSave;
 };
 
+// Only these primitives treat a missing boolean operand exactly like false.
+// Procedures may fall back to the string "false", and extensions can observe
+// whether an argument is present at all.
+const FALSE_DEFAULT_PARENTS = new Set([
+    'control_if', 'control_if_else', 'control_repeat_until', 'control_wait_until', 'control_while',
+    'operator_and', 'operator_or', 'operator_not'
+]);
+
 /**
  * Serialize the given blocks object (representing all the blocks for the target
  * currently being serialized.)
@@ -340,19 +348,16 @@ const serializeBlocks = function (blocks) {
     const extensionIDs = new Set();
     const omittedBooleanShadows = new Set();
 
-    // Default false checkbox shadows are an editor convenience. Identify them
-    // from both their shape and their parent's shadow edge so ordinary boolean
-    // literals (including false ones) remain fully serializable.
+    // Check both the shadow's shape and its parent's edge to preserve ordinary literals.
     for (const blockID in blocks) {
         if (!hasOwnProperty.call(blocks, blockID)) continue;
         const block = blocks[blockID];
+        if (block.opcode !== 'operator_boolean' || block.shadow !== true) continue;
         const valueField = block.fields && block.fields.VALUE;
         const parent = block.parent && blocks[block.parent];
-        const isReferencedAsShadow = parent && Object.keys(parent.inputs).some(inputName =>
-            parent.inputs[inputName].shadow === blockID
-        );
-        if (block.opcode === 'operator_boolean' && block.shadow === true &&
-            valueField && valueField.value === 'FALSE' && isReferencedAsShadow &&
+        if (parent && FALSE_DEFAULT_PARENTS.has(parent.opcode) &&
+            valueField && valueField.value === 'FALSE' &&
+            Object.values(parent.inputs).some(input => input.shadow === blockID) &&
             Object.keys(block.inputs || {}).length === 0 &&
             Object.keys(block.fields || {}).length === 1 && !block.next &&
             !block.comment && !block.mutation && !block.data && !block.topLevel) {
@@ -414,6 +419,21 @@ const serializeBlocks = function (blocks) {
     return [obj, Array.from(extensionIDs)];
 };
 
+// Unpublished Blockdia builds used "stretch", also the ID of an unrelated
+// external extension. Only migrate known native opcodes without a source URL.
+const previewStretchOpcodes = new Set([
+    'set', 'change', 'setAxis', 'changeAxis', 'axis', 'setBorders', 'setPartBorders', 'setSize', 'setDimension',
+    'dimension', 'border', 'partBorder', 'enabled', 'disable', 'setPerspectiveCorner', 'changePerspectiveCorner',
+    'setPerspective', 'perspectiveCorner', 'perspectiveEnabled', 'clearPerspective', 'setFrame', 'fitFrame', 'frame',
+    'menu_objects', 'menu_containers', 'menu_frameProperties', 'menu_axes', 'menu_dimensions', 'menu_borders',
+    'menu_parts', 'menu_corners'
+].map(name => `stretch_${name}`));
+const migratePreviewStretch = (block, urls) => {
+    if (previewStretchOpcodes.has(block.opcode) && !urls.has('stretch')) {
+        block.opcode = `blockdia${block.opcode}`;
+    }
+};
+
 /**
  * @param {unknown} blocks Output of serializeStandaloneBlocks
  * @returns {{blocks: Block[], extensionURLs: Map<string, string>}}
@@ -422,22 +442,11 @@ const deserializeStandaloneBlocks = blocks => {
     // deep clone to ensure it's safe to modify later
     blocks = JSON.parse(JSON.stringify(blocks));
 
-    if (blocks.extensionURLs) {
-        const extensionURLs = new Map();
-        for (const [id, url] of Object.entries(blocks.extensionURLs)) {
-            extensionURLs.set(id, url);
-        }
-        return {
-            blocks: blocks.blocks,
-            extensionURLs
-        };
-    }
-
     // Vanilla Scratch format is just a list of block objects
-    return {
-        blocks,
-        extensionURLs: new Map()
-    };
+    const extensionURLs = new Map(Object.entries(blocks.extensionURLs || {}));
+    const list = Array.isArray(blocks) ? blocks : blocks.blocks;
+    for (const block of list) migratePreviewStretch(block, extensionURLs);
+    return {blocks: list, extensionURLs};
 };
 
 /**
@@ -637,11 +646,11 @@ const serializeTarget = function (target, extensions) {
         obj.size = target.size;
         if (target.stretch && (target.stretch.x !== 100 || target.stretch.y !== 100)) {
             obj.stretch = GraphicGeometry.stretch(target.stretch);
-            extensions.add('stretch');
+            extensions.add('blockdiastretch');
         }
         if (target.nineSlice || target.costumes.some(c => c.nineSlice)) {
             if (target.nineSlice) obj.nineSlice = GraphicGeometry.dimensions(target.nineSlice);
-            extensions.add('stretch');
+            extensions.add('blockdiastretch');
         }
         if (target.clipShape) {
             obj.clipShape = GraphicGeometry.copyClip(target.clipShape);
@@ -649,7 +658,7 @@ const serializeTarget = function (target, extensions) {
         }
         if (target.perspective) {
             obj.perspective = GraphicGeometry.perspective(target.perspective);
-            extensions.add('stretch');
+            extensions.add('blockdiastretch');
         }
         if (target.costumeMask) {
             obj.costumeMask = GraphicGeometry.costumeMask(target.costumeMask);
@@ -802,7 +811,7 @@ const serialize = function (runtime, targetId, {allowOptimization = true} = {}) 
         obj.spriteContainers = spriteContainers;
         extensions.add('containers');
         if (spriteContainers.some(c => c.clip)) extensions.add('clipping');
-        if (spriteContainers.some(c => c.stretch || c.geometry)) extensions.add('stretch');
+        if (spriteContainers.some(c => c.stretch || c.geometry)) extensions.add('blockdiastretch');
     }
 
     obj.monitors = serializeMonitors(runtime.getMonitorState(), runtime, extensions);
@@ -1266,6 +1275,7 @@ const parseScratchObject = function (object, runtime, extensions, zip, assets) {
         for (const blockId in object.blocks) {
             if (!Object.prototype.hasOwnProperty.call(object.blocks, blockId)) continue;
             const blockJSON = object.blocks[blockId];
+            migratePreviewStretch(blockJSON, extensions.extensionURLs);
             blocks.createBlock(blockJSON);
 
             // If the block is from an extension, record it.
@@ -1409,10 +1419,10 @@ const parseScratchObject = function (object, runtime, extensions, zip, assets) {
         target.clipShape = GraphicGeometry.copyClip(object.clipShape);
         target.perspective = GraphicGeometry.perspective(object.perspective);
         target.costumeMask = GraphicGeometry.costumeMask(object.costumeMask);
-        if (target.perspective) extensions.extensionIDs.add('stretch');
+        if (target.perspective) extensions.extensionIDs.add('blockdiastretch');
         if (target.costumeMask) extensions.extensionIDs.add('clipping');
         if (object.stretch || object.nineSlice || (object.costumes || []).some(c => c.nineSlice)) {
-            extensions.extensionIDs.add('stretch');
+            extensions.extensionIDs.add('blockdiastretch');
         }
         if (target.clipShape) extensions.extensionIDs.add('clipping');
     }
@@ -1690,12 +1700,11 @@ const deserialize = async function (json, runtime, zip, isSingleSprite) {
         .then(targets => {
             if (!isSingleSprite) {
                 runtime.spriteContainers.load(json.spriteContainers);
-                if ((json.spriteContainers || []).some(c => c.clip)) extensions.extensionIDs.add('clipping');
-                if ((json.spriteContainers || []).some(c => c.stretch || c.geometry)) {
-                    extensions.extensionIDs.add('stretch');
-                }
-                if (targets.some(target => runtime.spriteContainers.getTargetContainers(target).length)) {
+                // Inspect each normalized container with members just once, as on save.
+                for (const container of runtime.spriteContainers.serialize(targets)) {
                     extensions.extensionIDs.add('containers');
+                    if (container.clip) extensions.extensionIDs.add('clipping');
+                    if (container.stretch || container.geometry) extensions.extensionIDs.add('blockdiastretch');
                 }
             }
             monitorObjects.map(monitorDesc => deserializeMonitor(monitorDesc, runtime, targets, extensions));

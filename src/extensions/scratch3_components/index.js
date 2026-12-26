@@ -70,12 +70,12 @@ class Components {
     _targets (types) {
         const items = [];
         const editing = this.runtime && this.runtime.getEditingTarget();
-        if (editing && editing.component && types.includes(editing.component.type)) {
+        if (editing && editing.componentController && types.includes(editing.component.type)) {
             items.push({text: text('myself', 'myself'), value: '_myself_'});
         }
         if (this.runtime) {
             for (const target of this.runtime.targets) {
-                if (target.isOriginal && !target.isStage && target.component && !target.componentError &&
+                if (target.isOriginal && !target.isStage && target.componentController &&
                     types.includes(target.component.type) && (!editing || target.sprite !== editing.sprite)) {
                     items.push({text: target.getName(), value: target.getName()});
                 }
@@ -97,7 +97,7 @@ class Components {
         } else if (selectedTarget) {
             target = this._targetByName(selectedTarget);
         }
-        const types = target && target.component && !target.componentError ? [target.component.type] : numericTypes;
+        const types = target && target.componentController ? [target.component.type] : numericTypes;
         const names = [];
         for (const type of types) {
             for (const name of Model.getScriptableProperties(type, 'number')) {
@@ -115,7 +115,7 @@ class Components {
         return this._targetByName(name);
     }
     _number (target, property) {
-        const props = target && target.component && target.component.properties;
+        const props = target && target.componentController && target.component.properties;
         return props && Model.hasScriptableProperty(target.component.type, property, 'number') &&
             typeof props[property] === 'number' ? props[property] : 0;
     }
@@ -126,14 +126,12 @@ class Components {
         if (typeof props[property] !== 'number') return;
         const value = Cast.toNumber(input) + (change ? props[property] : 0);
         if (!Number.isFinite(value)) return;
-        const next = Model.copy(target.component);
-        next.properties[property] = value;
         try {
-            Model.normalize(next, target.getCostumes());
+            target.componentController.setProperties({[property]: value});
         } catch (e) {
-            return;
+            // Scripts may supply invalid ranges or steps. Propagate renderer failures.
+            if (!(e instanceof Model.PropertyError)) throw e;
         }
-        target.componentController.setProperties({[property]: value});
     }
     targetProperty (args, util) {
         return this._number(this._target(args.TARGET, util), args.PROPERTY);
@@ -146,7 +144,7 @@ class Components {
     }
     targetIsChecked (args, util) {
         const target = this._target(args.TARGET, util);
-        return Boolean(target && target.component &&
+        return Boolean(target && target.componentController &&
             Model.hasScriptableProperty(target.component.type, 'checked', 'boolean') &&
             target.component.properties.checked);
     }

@@ -1151,8 +1151,8 @@ class Blocks {
     updateContainerReferences (renamedPaths) {
         for (const block of Object.values(this._blocks)) {
             if (!['containers_menu_containers', 'containers_menu_ancestorContainers',
-                'containers_menu_coordinateSpaces', 'clipping_menu_objects', 'stretch_menu_objects',
-                'stretch_menu_containers']
+                'containers_menu_coordinateSpaces', 'clipping_menu_objects', 'blockdiastretch_menu_objects',
+                'blockdiastretch_menu_containers']
                 .includes(block.opcode)) continue;
             const field = block.fields.containers || block.fields.ancestorContainers ||
                 block.fields.coordinateSpaces || block.fields.objects;
@@ -1161,7 +1161,11 @@ class Blocks {
                     field.value.startsWith(ContainerOption.ORIGINAL_PREFIX) ?
                     ContainerOption.ORIGINAL_PREFIX : '';
                 const path = field.value.slice(prefix.length);
-                if (renamedPaths.has(path)) field.value = prefix + renamedPaths.get(path);
+                if (renamedPaths.has(path)) {
+                    const renamed = renamedPaths.get(path);
+                    field.value = block.opcode.startsWith('containers_menu_') ?
+                        ContainerOption.namedValue(renamed) : prefix + renamed;
+                }
             }
         }
         this.resetCache();

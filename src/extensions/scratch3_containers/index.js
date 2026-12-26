@@ -10,6 +10,7 @@ const logCoordinateFailure = require('../../util/log-coordinate-transform-failur
 
 const text = (id, defaultMessage) => formatMessage({id: `containers.${id}`, default: defaultMessage});
 const numericProperties = ['x', 'y', 'size', 'direction'];
+const namedOption = ({path}) => ({text: path, value: ContainerOption.namedValue(path)});
 const creationWarnings = {
     INVALID_CLONE_ID: {
         id: 'containers.invalidCloneId',
@@ -216,8 +217,8 @@ class Containers {
             items.push({text: text('containingContainer', 'my container'), value: ContainerOption.SELF});
         }
         // Like Scratch's sprite menu, the relative choice replaces the current named entry.
-        for (const {path} of containers.serialize()) {
-            if (!current || path !== current.path) items.push({text: path, value: path});
+        for (const container of containers.serialize()) {
+            if (!current || container.path !== current.path) items.push(namedOption(container));
         }
         return items.length ? items : [{text: text('noContainers', 'no containers'), value: ''}];
     }
@@ -229,7 +230,7 @@ class Containers {
         // The relative default remains available on the stage and outside containers.
         return [{text: text('innermostContainer', 'innermost'), value: ContainerOption.SELF},
             ...ancestry.slice(0, -1).reverse()
-                .map(({path}) => ({text: path, value: path}))];
+                .map(namedOption)];
     }
 
     getPositionTargets () {
@@ -247,7 +248,7 @@ class Containers {
         return [{text: text('stage', 'Stage'), value: ContainerOption.STAGE},
             {text: text('containingContainer', 'my container'), value: ContainerOption.SELF},
             ...containers.serialize().filter(({path}) => !current || path !== current.path)
-                .map(({path}) => ({text: path, value: path}))];
+                .map(namedOption)];
     }
 
     getTargetProperties (editingTargetID, menuContext) {
@@ -491,7 +492,8 @@ class Containers {
         // Deletion only addresses a clone on the executing member's own ancestry.
         // Named paths must never resolve to originals or independent instances.
         const container = this.runtime.spriteContainers.getTargetContainers(util.target).reverse()
-            .find(member => member.isClone && (value === ContainerOption.SELF || member.path === value));
+            .find(member => member.isClone && (value === ContainerOption.SELF ||
+                ContainerOption.namedValue(member.path) === value));
         if (container) this.runtime.spriteContainers.deleteClone(container.id);
     }
 }

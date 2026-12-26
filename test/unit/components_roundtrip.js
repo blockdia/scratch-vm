@@ -5,20 +5,33 @@ const JSZip = require('@turbowarp/jszip');
 const template = require('../../src/components/templates');
 const ComponentRenderer = require('../fixtures/component-renderer');
 
-test('template creation, project reload and extension registration', async t => {
+const loadProject = async (t, configureToggle) => {
     const vm = new VM();
+    t.teardown(() => vm.quit());
     vm.attachStorage(new Storage());
     vm.attachRenderer(new ComponentRenderer());
     const {sprite: stage, assets} = template('button', vm.runtime.storage, 'Stage');
     stage.isStage = true;
     delete stage.component;
+    const targets = [stage];
+    if (configureToggle) {
+        const toggle = template('toggle', vm.runtime.storage, 'Toggle');
+        configureToggle(toggle.sprite.component, vm.renderer);
+        targets.push(toggle.sprite);
+        assets.push(...toggle.assets);
+    }
     const initial = new JSZip();
-    initial.file('project.json', JSON.stringify({targets: [stage],
+    initial.file('project.json', JSON.stringify({targets,
         meta: {semver: '3.0.0'},
         monitors: [],
         extensions: []}));
     for (const asset of assets) initial.file(`${asset.assetId}.${asset.dataFormat}`, asset.data);
     await vm.loadProject(await initial.generateAsync({type: 'uint8array'}));
+    return vm;
+};
+
+test('template creation, project reload and extension registration', async t => {
+    const vm = await loadProject(t);
     for (const type of ['slider', 'button', 'toggle', 'progress']) {
         await vm.addComponent(type, type);
         t.equal(vm.editingTarget.component.type, type);
@@ -81,5 +94,54 @@ test('template creation, project reload and extension registration', async t => 
     t.same(vm.runtime.targets.map(target => target.getCostumes().map(costume => costume.assetId)), assetIds);
     t.same(vm.runtime.targets.map(target => target.component), config);
     t.ok(vm.runtime.targets.every(target => target.isStage || target.componentController));
-    vm.quit();
+});
+
+test('a toggle without track metadata still handles clicks after loading', async t => {
+    const vm = await loadProject(t, component => {
+        delete component.metadata;
+    });
+    const target = vm.editingTarget;
+    t.ok(target.componentController);
+    vm.renderer.pick = () => target.drawableID;
+    const click = {x: 240, y: 180, canvasWidth: 480, canvasHeight: 360};
+    vm.postIOData('mouse', {...click, isDown: true});
+    vm.postIOData('mouse', {...click, isDown: false});
+    t.equal(target.component.properties.checked, true);
+});
+
+test('component setup failure releases the group and leaves a working sprite', async t => {
+    const vm = await loadProject(t, (component, renderer) => {
+        renderer.updateDrawableClipPlane = () => {
+            delete renderer.updateDrawableClipPlane;
+            throw new Error('Clip plane failed');
+        };
+    });
+    const target = vm.editingTarget;
+    t.equal(target.componentError, 'Clip plane failed');
+    t.equal(target.componentController, null);
+    t.equal(vm.renderer._drawableGroups.size, 0);
+    t.equal(vm.renderer._allDrawables.filter(Boolean).length, 2, 'only the stage and sprite remain');
+    target.setXY(12, 34);
+    t.same(vm.renderer._allDrawables[target.drawableID]._position, [12, 34]);
+});
+
+test('duplicating a disabled component preserves the error and safe reporter behavior', async t => {
+    const vm = await loadProject(t, component => {
+        delete component.properties;
+        delete component.parts;
+    });
+    const original = vm.editingTarget;
+    t.equal(original.componentError, 'Invalid component properties');
+    await vm.duplicateSprite(original.id);
+    const copy = vm.editingTarget;
+    t.not(copy.id, original.id);
+    t.equal(copy.componentError, original.componentError);
+    t.equal(copy.componentController, null);
+    t.same(copy.component, original.component);
+    const checked = vm.runtime.getOpcodeFunction('components_targetIsChecked');
+    t.equal(checked({TARGET: '_myself_'}, {target: copy}), false);
+    const margins = {left: 2, right: 3, top: 4, bottom: 5};
+    copy.setNineSliceMargins(margins);
+    copy.setNineSliceMargins({...margins, left: 6}, 'off');
+    t.same(copy.getCostumes()[copy.currentCostume].nineSlice, margins, 'only ordinary sprite borders apply');
 });

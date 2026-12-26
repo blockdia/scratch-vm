@@ -74,6 +74,54 @@ test('part transforms, effects, independent clones and disposal', t => {
     t.end();
 });
 
+test('a failed replacement retains the previous component and its group', t => {
+    const {target, renderer} = setup();
+    const previous = target.componentController;
+    const ids = target.getDrawableIDs();
+    renderer.setDrawableGroupOrder = () => {
+        throw new Error('Group order failed');
+    };
+    t.throws(() => target.setComponent(Model.create('toggle')), /Group order failed/);
+    t.equal(target.componentController, previous);
+    t.equal(target.component.type, 'slider');
+    t.equal(target.drawableID, ids[0]);
+    t.same(target.getDrawableIDs(), ids);
+    t.equal(renderer._drawableGroups.size, 1);
+    previous.setProperties({value: 100});
+    t.same(renderer._allDrawables[ids[2]]._position, [84, 0]);
+    t.end();
+});
+
+test('a perspective slider shares one frame per update across its parts', t => {
+    const {target, renderer} = setup();
+    target.setPerspective([[0, 0], [0, 0], [0, 0], [0, 0]]);
+    let frameReads = 0;
+    const controller = target.componentController;
+    const getFrame = controller.getFrame.bind(controller);
+    controller.getFrame = track => {
+        frameReads++;
+        return getFrame(track);
+    };
+    const margins = {left: 4, right: 4, top: 2, bottom: 2};
+    target.setNineSliceMargins(margins);
+    t.equal(frameReads, 1, 'changing borders of multiple parts syncs once');
+    const [track, fill, thumb] = target.getCostumes();
+    t.same(track.nineSlice, margins);
+    t.same(fill.nineSlice, margins);
+    t.notOk(thumb.nineSlice);
+    const config = target.component;
+    controller.setProperties({value: 75});
+    t.equal(frameReads, 2);
+    t.equal(config.properties.value, 50, 'the previous properties are unchanged');
+    t.throws(() => controller.setProperties({max: 0}), /Maximum must exceed minimum/);
+    controller.setProperties({value: 75.1});
+    t.equal(frameReads, 2, 'invalid and unchanged values do not resync');
+    for (const id of target.getDrawableIDs()) {
+        t.same(renderer._allDrawables[id].perspective.frame, getFrame());
+    }
+    t.end();
+});
+
 test('sensing expands parts, excludes self, and costume references survive reorder', t => {
     const {target, renderer, runtime} = setup();
     const other = target.makeClone();
@@ -126,6 +174,49 @@ test('pointer capture, stepping and cancellation', t => {
     post({isDown: true});
     target.setVisible(false);
     t.equal(mouse.componentCapture, null);
+    t.end();
+});
+
+test('nine-slice collapse hides the fill and releases slider capture until the track expands', t => {
+    const {runtime, target, renderer} = setup();
+    renderer.getSkinSize = id => (id === 2 ? [28, 28] : [180, 12]);
+    renderer.getSkinRotationCenter = id => (id === 2 ? [14, 14] : [90, 6]);
+    renderer.pick = () => target.drawableID;
+    const mouse = runtime.ioDevices.mouse;
+    const post = (isDown, x) => mouse.postData({isDown, x, y: 180, canvasWidth: 480, canvasHeight: 360});
+    target.setNineSliceMargins({left: 4, right: 4, top: 2, bottom: 2});
+    for (const type of ['slider', 'progress']) {
+        target.setComponent(Model.create(type));
+        const ids = target.getDrawableIDs();
+        const fill = renderer._allDrawables[ids[1]];
+        if (type === 'slider') {
+            post(true, 240);
+            t.equal(mouse.componentCapture, target.componentController);
+        }
+        for (const width of [8, 4]) {
+            target.setNineSliceSize({width, height: 12});
+            t.equal(fill.clipPlane, null);
+            t.notOk(fill._visible);
+            t.notOk(target.getDrawableIDs(true).includes(ids[1]), 'collapsed fill is not sensed or stamped');
+            if (type === 'slider') {
+                t.equal(mouse.componentCapture, null, 'resizing during a drag cancels it');
+                t.same(renderer._allDrawables[ids[2]]._position, [0, 0]);
+            }
+            post(true, 242);
+            t.equal(mouse.componentCapture, null, 'a collapsed track cannot capture clicks');
+            post(false, 243);
+            t.equal(mouse.componentCapture, null);
+            t.equal(target.component.properties.value, 50, 'a click cannot change a collapsed track');
+        }
+        target.setNineSliceSize({width: 180, height: 12});
+        t.same(fill.clipPlane, [1, 0, 0]);
+        t.ok(fill._visible);
+        if (type === 'slider') {
+            post(true, 282);
+            post(false, 282);
+            t.equal(target.component.properties.value, 75, 'pointer input resumes after expansion');
+        }
+    }
     t.end();
 });
 

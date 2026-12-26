@@ -155,7 +155,7 @@ for (const enabled of [false, true]) {
             if (typeof previousDocument === 'undefined') delete global.document;
             else global.document = previousDocument;
         });
-        vm.extensionManager.loadExtensionIdSync('stretch');
+        vm.extensionManager.loadExtensionIdSync('blockdiastretch');
         vm.setCompilerOptions({enabled});
         vm.setSpriteFolderContainer('A', true);
         for (const reference of ['_myself_', '@container:A']) {
@@ -168,7 +168,7 @@ for (const enabled of [false, true]) {
                     {X: 100, Y: 0};
                 args.TARGET = reference;
                 target.blocks.createBlock({id: 'invalid-perspective',
-                    opcode: `stretch_${opcode}`,
+                    opcode: `blockdiastretch_${opcode}`,
                     inputs: Object.fromEntries(Object.keys(args).map(name => [name, {name, block: name}])),
                     fields: opcode === 'setPerspective' ? {} : {CORNER: {name: 'CORNER', value: 'tl'}},
                     topLevel: true,
@@ -245,7 +245,7 @@ test('perspective and masks clone independently, reject invalid quads and track 
     const sprite = saved.targets.find(s => s.name === target.getName());
     t.same(sprite.perspective, target.perspective);
     t.same(sprite.costumeMask, target.costumeMask);
-    t.ok(saved.extensions.includes('stretch') && saved.extensions.includes('clipping'));
+    t.ok(saved.extensions.includes('blockdiastretch') && saved.extensions.includes('clipping'));
     target.deleteCostume(1);
     t.notOk(target.costumeMask);
     t.notOk(clone.costumeMask);
@@ -290,7 +290,7 @@ test('containers stretch independently of size and preserve nonlinear geometry t
     t.equal(stretch.dimension({TARGET: '_mycontainer_', DIMENSION: 'width'}, {target: clone}), 300);
     const saved = JSON.parse(vm.toJSON());
     t.equal(saved.spriteContainers[0].geometry.nineSlice.width, 200);
-    t.ok(saved.extensions.includes('stretch'));
+    t.ok(saved.extensions.includes('blockdiastretch'));
     const before = JSON.stringify(saved.spriteContainers[0].geometry);
     t.notOk(vm.setSpriteContainerGeometry('A', {frame: {x: 0, y: 0, width: 0, height: 10}}));
     t.notOk(vm.setSpriteContainerGeometry('A', {perspective: false}), 'invalid values do not clear geometry');
@@ -494,15 +494,15 @@ for (const enabled of [false, true]) {
 
 test('component borders have explicit part blocks and never fall back to another costume', async t => {
     const {vm, target, util, stretch} = setup();
-    await vm.extensionManager.loadExtensionURL('stretch');
-    const palette = () => vm.runtime.getBlocksXML(target).find(category => category.id === 'stretch').xml;
-    t.notMatch(palette(), 'stretch_setPartBorders', 'ordinary sprites do not expose component-only blocks');
-    t.notMatch(palette(), 'stretch_partBorder');
+    await vm.extensionManager.loadExtensionURL('blockdiastretch');
+    const palette = () => vm.runtime.getBlocksXML(target).find(category => category.id === 'blockdiastretch').xml;
+    t.notMatch(palette(), 'blockdiastretch_setPartBorders', 'ordinary sprites do not expose component-only blocks');
+    t.notMatch(palette(), 'blockdiastretch_partBorder');
     target.sprite.costumes = ['track', 'fill', 'thumb'].map((name, skinId) => ({name, skinId}));
     target.setComponent(Model.create('slider'));
     vm.runtime.setEditingTarget(target);
-    t.match(palette(), 'stretch_setPartBorders');
-    t.match(palette(), 'stretch_partBorder');
+    t.match(palette(), 'blockdiastretch_setPartBorders');
+    t.match(palette(), 'blockdiastretch_partBorder');
     t.same(stretch.parts().map(item => item.value), ['track', 'fill']);
     const borders = {LEFT: 8, RIGHT: 9, TOP: 3, BOTTOM: 4};
     stretch.setBorders({TARGET: '_myself_', ...borders}, util);

@@ -1438,11 +1438,15 @@ class VirtualMachine extends EventEmitter {
     }
 
     setSpriteContainerStretch (path, value) {
-        return this.runtime.spriteContainers.setStretch(path, value);
+        const changed = this.runtime.spriteContainers.setStretch(path, value);
+        if (changed) this._containerEdited(path);
+        return changed;
     }
 
     setSpriteContainerGeometry (path, value) {
-        return this.runtime.spriteContainers.setGeometry(path, value);
+        const changed = this.runtime.spriteContainers.setGeometry(path, value);
+        if (changed) this._containerEdited(path);
+        return changed;
     }
 
     setSpriteContainerTransform (path, transform) {

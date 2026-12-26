@@ -27,6 +27,9 @@ const matrix = (value, stretch, geometry) => {
     const result = [(c * scale * flip * stretch.x) / 100, (s * scale * flip * stretch.x) / 100,
         (-s * scale * stretch.y) / 100, (c * scale * stretch.y) / 100, value.x, value.y];
     Object.defineProperty(result, 'sizeScale', {value: scale});
+    // Rotation can round a zero determinant away from zero after composition.
+    // Preserve the exact collapse without rejecting small, invertible scales.
+    if (stretch.x === 0 || stretch.y === 0) Object.defineProperty(result, 'collapsed', {value: true});
     const warp = Geometry.prepare(geometry);
     if (warp && warp.active) Object.defineProperty(result, 'steps', {value: [{matrix: result.slice(), warp}]});
     return result;
@@ -38,6 +41,7 @@ const multiply = (p, m) => {
         (p[0] * m[4]) + (p[2] * m[5]) + p[4], (p[1] * m[4]) + (p[3] * m[5]) + p[5]
     ];
     Object.defineProperty(result, 'sizeScale', {value: (p.sizeScale || 1) * (m.sizeScale || 1)});
+    if (p.collapsed || m.collapsed) Object.defineProperty(result, 'collapsed', {value: true});
     if (p.steps || m.steps) {
         Object.defineProperty(result, 'steps', {value:
         (p.steps || [{matrix: p}]).concat(m.steps || [{matrix: m}])});
@@ -53,15 +57,17 @@ const point = (m, x, y) => {
     }
     return [(m[0] * x) + (m[2] * y) + m[4], (m[1] * x) + (m[3] * y) + m[5]];
 };
+const inverseVector = (m, x, y) => {
+    const det = (m[0] * m[3]) - (m[1] * m[2]);
+    if (m.collapsed || det === 0 || !Number.isFinite(det)) return [NaN, NaN];
+    return [((m[3] * x) - (m[2] * y)) / det, ((m[0] * y) - (m[1] * x)) / det];
+};
 const inversePoint = (m, x, y) => {
     if (m.steps) {
         return m.steps.reduce((p, step) =>
             Geometry.backward(step.warp, inversePoint(step.matrix, p[0], p[1])), [x, y]);
     }
-    const det = (m[0] * m[3]) - (m[1] * m[2]);
-    const dx = x - m[4];
-    const dy = y - m[5];
-    return [((m[3] * dx) - (m[2] * dy)) / det, ((m[0] * dy) - (m[1] * dx)) / det];
+    return inverseVector(m, x - m[4], y - m[5]);
 };
 const directionAt = (m, x, y, direction, backwards = false) => {
     const convert = backwards ? inversePoint : point;
@@ -73,11 +79,8 @@ const directionAt = (m, x, y, direction, backwards = false) => {
 const inverseDirection = (m, direction, px = 0, py = 0) => {
     if (m.steps) return directionAt(m, px, py, direction, true);
     const angle = ((90 - direction) * Math.PI) / 180;
-    const x = Math.cos(angle);
-    const y = Math.sin(angle);
-    const det = (m[0] * m[3]) - (m[1] * m[2]);
-    const localX = ((m[3] * x) - (m[2] * y)) / det;
-    const localY = ((m[0] * y) - (m[1] * x)) / det;
+    const [localX, localY] = inverseVector(m, Math.cos(angle), Math.sin(angle));
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) return NaN;
     return MathUtil.wrapClamp(90 - ((Math.atan2(localY, localX) * 180) / Math.PI), -179, 180);
 };
 module.exports = {defaults,

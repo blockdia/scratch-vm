@@ -58,6 +58,33 @@ test('native and ID clones report one shared capacity diagnostic with the reques
     t.end();
 });
 
+for (const enabled of [false, true]) {
+    test(`native clone diagnostics keep each call site in a stack with compiler=${enabled}`, t => {
+        const {vm, runtime, caller} = setup();
+        t.teardown(() => vm.quit());
+        runtime.runtimeOptions.maxClones = 0;
+        vm.setCompilerOptions({enabled});
+        const ids = ['clone"1', 'clone2'];
+        const block = (id, opcode, parent, next, inputs = {}, fields = {}, shadow = false) => {
+            caller.blocks.createBlock({id, opcode, parent, next, inputs, fields, topLevel: !parent, shadow});
+        };
+        block('show', 'looks_show', null, ids[0]);
+        ids.forEach((id, index) => {
+            const menu = `${id}-menu`;
+            block(id, 'control_create_clone_of', ids[index - 1] || 'show', ids[index + 1] || null,
+                {CLONE_OPTION: {name: 'CLONE_OPTION', block: menu, shadow: menu}});
+            block(menu, 'control_create_clone_of_menu', id, null, {},
+                {CLONE_OPTION: {name: 'CLONE_OPTION', value: '_myself_'}}, true);
+        });
+        const thread = runtime._pushThread('show', caller, {stackClick: true});
+        for (let i = 0; i < 3; i++) runtime._step();
+        t.equal(Boolean(thread.isCompiled), enabled);
+        t.same(runtime.logger.getEntries().map(({blockId, code, count}) => ({blockId, code, count})),
+            ids.map(blockId => ({blockId, code: 'CLONE_LIMIT', count: 1})));
+        t.end();
+    });
+}
+
 test('container preflight reports once with free slots and retains the source name for instances', t => {
     const {vm, runtime, caller, other, util} = setup();
     const extension = new Containers(runtime);

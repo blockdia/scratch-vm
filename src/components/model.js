@@ -38,8 +38,12 @@ const getScriptableProperties = (type, scriptType) => {
 const getTypesWithScriptableProperties = scriptType => Object.keys(definitions)
     .filter(type => getScriptableProperties(type, scriptType).length > 0);
 
-const hasScriptableProperty = (type, name, scriptType) =>
-    getScriptableProperties(type, scriptType).includes(name);
+const hasScriptableProperty = (type, name, scriptType) => {
+    const definition = definitionFor(type);
+    return Boolean(definition && typeof name === 'string' &&
+        Object.prototype.hasOwnProperty.call(definition.properties, name) &&
+        definition.properties[name].scriptType === scriptType);
+};
 
 const normalizeValue = (properties, value) => {
     value = Math.max(properties.min, Math.min(properties.max, value));
@@ -50,29 +54,37 @@ const normalizeValue = (properties, value) => {
     return Math.max(properties.min, Math.min(properties.max, value));
 };
 
+class PropertyError extends Error {}
+
+// Properties are flat primitives. Value changes do not alter the part bindings
+// or track metadata already validated when the component was installed.
+const normalizeProperties = (type, properties) => {
+    const definition = definitionFor(type);
+    if (!definition || !properties || Object.keys(properties).some(key =>
+        !Object.prototype.hasOwnProperty.call(definition.properties, key))) {
+        throw new PropertyError('Invalid component properties');
+    }
+    for (const [key, descriptor] of Object.entries(definition.properties)) {
+        if (typeof properties[key] !== typeof descriptor.defaultValue ||
+            (typeof descriptor.defaultValue === 'number' && !Number.isFinite(properties[key]))) {
+            throw new PropertyError(`Invalid component property: ${key}`);
+        }
+    }
+    if ('min' in properties) {
+        if (properties.max <= properties.min || !Number.isFinite(properties.max - properties.min)) {
+            throw new PropertyError('Maximum must exceed minimum within a finite range');
+        }
+        if ('step' in properties && properties.step < 0) throw new PropertyError('Step cannot be negative');
+        properties.value = normalizeValue(properties, properties.value);
+    }
+};
+
 const normalize = (input, costumes) => {
     const config = copy(input);
     const definition = config && definitionFor(config.type);
     if (!definition || config.version !== 1) throw new Error('Unsupported component type or version');
     if (!Array.isArray(costumes)) throw new Error('Costumes are required to resolve component references');
-    const properties = config.properties;
-    if (!properties || Object.keys(properties).some(key =>
-        !Object.prototype.hasOwnProperty.call(definition.properties, key))) {
-        throw new Error('Invalid component properties');
-    }
-    for (const [key, descriptor] of Object.entries(definition.properties)) {
-        if (typeof properties[key] !== typeof descriptor.defaultValue ||
-            (typeof descriptor.defaultValue === 'number' && !Number.isFinite(properties[key]))) {
-            throw new Error(`Invalid component property: ${key}`);
-        }
-    }
-    if ('min' in properties) {
-        if (properties.max <= properties.min || !Number.isFinite(properties.max - properties.min)) {
-            throw new Error('Maximum must exceed minimum within a finite range');
-        }
-        if ('step' in properties && properties.step < 0) throw new Error('Step cannot be negative');
-        properties.value = normalizeValue(properties, properties.value);
-    }
+    normalizeProperties(config.type, config.properties);
     if (!Array.isArray(config.parts) || config.parts.length !== definition.parts.length ||
         config.parts.some((part, index) => !part || part.name !== definition.parts[index] ||
             typeof part.costume !== 'string' ||
@@ -111,6 +123,8 @@ const create = type => {
 module.exports = {
     copy,
     normalize,
+    normalizeProperties,
+    PropertyError,
     normalizeValue,
     create,
     getScriptableProperties,

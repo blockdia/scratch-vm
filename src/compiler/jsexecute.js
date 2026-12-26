@@ -403,7 +403,8 @@ runtimeFunctions.distance = `const distance = menu => {
     const position = thread.target.getWorldPosition();
     const dx = position[0] - targetX;
     const dy = position[1] - targetY;
-    return Math.sqrt((dx * dx) + (dy * dy));
+    const result = Math.sqrt((dx * dx) + (dy * dy));
+    return Number.isFinite(result) ? result : 10000;
 }`;
 
 /**

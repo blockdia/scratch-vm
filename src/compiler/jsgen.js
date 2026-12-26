@@ -576,9 +576,12 @@ class JSGenerator {
             this.isInHat = false;
             break;
 
-        case StackOpcode.CONTROL_CLONE_CREATE:
-            this.source += `runtime.ext_scratch3_control._createClone(${this.descendInput(node.target)}, target);\n`;
+        case StackOpcode.CONTROL_CLONE_CREATE: {
+            // Native compiled blocks do not advance the interpreter's stack pointer.
+            const options = this.evaluateOnce(`{logContext: {blockId: "${sanitize(node.blockId)}"}}`);
+            this.source += `runtime.ext_scratch3_control._createClone(${this.descendInput(node.target)}, target, ${options});\n`;
             break;
+        }
         case StackOpcode.CONTROL_CLONE_DELETE:
             this.source += 'if (!target.isOriginal) {\n';
             this.source += '  runtime.disposeTarget(target);\n';

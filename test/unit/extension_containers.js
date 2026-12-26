@@ -147,8 +147,8 @@ test('menus replace the current name with a relative choice and rename only name
         ['frame', 'containers_menu_coordinateSpaces', 'coordinateSpaces', 'A//N'],
         ['relative-frame', 'containers_menu_coordinateSpaces', 'coordinateSpaces', ContainerOption.SELF],
         ['clip-container', 'clipping_menu_objects', 'objects', '@container:A//N'],
-        ['stretch-container', 'stretch_menu_objects', 'objects', '@container:A//N'],
-        ['stretch-frame', 'stretch_menu_containers', 'containers', '@container:A//N'],
+        ['stretch-container', 'blockdiastretch_menu_objects', 'objects', '@container:A//N'],
+        ['stretch-frame', 'blockdiastretch_menu_containers', 'containers', '@container:A//N'],
         ['clip-self', 'clipping_menu_objects', 'objects', '_myself_'],
         ['clip-current', 'clipping_menu_objects', 'objects', ContainerOption.SELF],
         ['literal', 'text', 'TEXT', 'A//N']
@@ -178,6 +178,62 @@ test('menus replace the current name with a relative choice and rename only name
     t.equal(target.blocks.getBlock('clip-current').fields.objects.value, ContainerOption.SELF);
     t.equal(target.blocks.getBlock('literal').fields.TEXT.value, 'A//N');
     vm.quit();
+    t.end();
+});
+
+test('a named _mycontainer_ remains distinct from relative selections through renames', t => {
+    const {vm, add, extension, containers} = setup();
+    t.teardown(() => vm.quit());
+    const root = add('A//one');
+    const nested = add('A//N//two');
+    vm.setSpriteFolderContainer('A', true);
+    vm.setSpriteFolderContainer('A//N', true);
+    vm.runtime.setEditingTarget(nested);
+    const relative = ContainerOption.SELF;
+    const named = '@container:_mycontainer_';
+    const choices = ['containers', 'coordinateSpaces', 'ancestorContainers'];
+    const inputs = nested.blocks;
+    for (const field of choices) {
+        for (const value of ['A', relative]) {
+            inputs.createBlock({id: field + value,
+                opcode: `containers_menu_${field}`,
+                fields: {[field]: {name: field, value}},
+                inputs: {},
+                next: null,
+                parent: null});
+        }
+    }
+    const rename = (from, to, selection) => {
+        containers.beginUpdate();
+        containers.move(from, to);
+        vm.renameSprite(root.id, `${to}//one`);
+        vm.renameSprite(nested.id, `${to}//N//two`);
+        containers.endUpdate();
+        for (const field of choices) {
+            t.equal(inputs.getBlock(`${field}A`).fields[field].value, selection, `${field} follows rename`);
+            t.equal(inputs.getBlock(field + relative).fields[field].value, relative, `${field} preserves self`);
+        }
+        t.same(extension.getContainers().map(item => item.value), [relative, selection]);
+        t.same(extension.getCoordinateSpaces().map(item => item.value), [ContainerOption.STAGE, relative, selection]);
+        t.same(extension.getAncestorContainers().map(item => item.value), [relative, selection]);
+    };
+    rename('A', relative, named);
+    t.equal(extension.getContainers()[1].text, relative, 'the label still displays the original name');
+    extension.hide({CONTAINER: named}, {target: nested});
+    t.notOk(containers.get(relative).visible);
+    t.ok(containers.get(`${relative}//N`).visible, 'the relative selection targets another container');
+    containers.setTransform(relative, {x: 20});
+    containers.setTransform(`${relative}//N`, {x: 50});
+    const point = FROM => extension.convertPoint({FROM, TO: ContainerOption.STAGE, X: 1, Y: 0, COORDINATE: 'x'},
+        {target: nested});
+    t.equal(point(named), 21);
+    t.equal(point(relative), 71);
+    const [outer, inner] = containers.createClone(relative);
+    extension.deleteClone({CONTAINER: named}, {target: inner});
+    t.notOk(vm.runtime.targets.includes(outer), 'the named ancestor is deleted together with the inner clone');
+    t.notOk(vm.runtime.targets.includes(inner));
+    t.ok(vm.runtime.targets.includes(root) && vm.runtime.targets.includes(nested), 'originals survive');
+    rename(relative, 'B', 'B');
     t.end();
 });
 

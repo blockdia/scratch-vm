@@ -25,6 +25,11 @@ class SpriteContainers {
         this.cloneReferences = new Map();
         this.nextCloneId = 1;
         this._matrixCache = new WeakMap();
+        // Built on structural changes. Each list includes descendants in target order
+        // so a moving container can update exactly its members, including pen trails.
+        this._members = new Map();
+        this._syncedTargets = null;
+        this._syncedRenderer = null;
         this.depth = 0;
         this.syncing = false;
         this.active = false;
@@ -41,8 +46,18 @@ class SpriteContainers {
             ...(value.transform ? {transform: {...value.transform}} : {})} : null;
     }
 
+    _clearMembers () {
+        this._members.clear();
+        this._syncedTargets = null;
+        this._syncedRenderer = null;
+    }
+
     _hasOriginal (path) {
-        return this.definitions.has(path) && this.runtime.targets.some(target => target.isOriginal &&
+        if (!this.definitions.has(path)) return false;
+        if (!this.depth && this._syncedTargets === this.runtime.targets) {
+            return Boolean(this._members.get(path)?.hasOriginal);
+        }
+        return this.runtime.targets.some(target => target.isOriginal &&
             !target.isStage && ancestors(target.getName()).includes(path));
     }
 
@@ -112,14 +127,26 @@ class SpriteContainers {
         return reference;
     }
 
-    serialize () {
-        const folders = new Set(this.runtime.targets.filter(target => target.isOriginal && !target.isStage)
-            .reduce((paths, target) => paths.concat(ancestors(target.getName())), []));
-        return Array.from(this.definitions.keys()).filter(path => folders.has(path))
+    // Imported targets can be inspected before the VM installs them.
+    serialize (targets = this.runtime.targets) {
+        if (!this.definitions.size) return [];
+        // During load and structural edits the membership index may not be ready yet.
+        if (this.depth || targets !== this._syncedTargets) {
+            const folders = new Set();
+            for (const target of targets) {
+                if (target.isOriginal && !target.isStage) {
+                    ancestors(target.getName()).forEach(path => folders.add(path));
+                }
+            }
+            return Array.from(this.definitions.keys()).filter(path => folders.has(path))
+                .map(path => this.get(path));
+        }
+        return Array.from(this.definitions.keys()).filter(path => this._hasOriginal(path))
             .map(path => this.get(path));
     }
 
     load (data) {
+        this._clearMembers();
         this.definitions.clear();
         this.cloneDefinitions.clear();
         this.cloneReferences.clear();
@@ -151,6 +178,7 @@ class SpriteContainers {
             }
             if (!this.definitions.has(path)) this.definitions.set(path, {visible: true});
         } else this.definitions.delete(path);
+        this._refreshCloneAncestors();
         this.sync();
         return true;
     }
@@ -159,7 +187,7 @@ class SpriteContainers {
         const container = this.definitions.get(path) || this.cloneDefinitions.get(path);
         if (!container) return false;
         container.visible = Boolean(visible);
-        this.sync();
+        this.sync(null, path, true);
         return true;
     }
 
@@ -173,7 +201,7 @@ class SpriteContainers {
             throw new Error('Container transforms require a renderer with parent transform support');
         }
         container.transform = transform;
-        this.sync();
+        this.sync(null, path);
         return true;
     }
 
@@ -181,7 +209,7 @@ class SpriteContainers {
         const container = this.definitions.get(path) || this.cloneDefinitions.get(path);
         if (!container || !value || ![value.x, value.y].every(Number.isFinite)) return false;
         container.stretch = Geometry.stretch(value);
-        this.sync();
+        this.sync(null, path);
         return true;
     }
 
@@ -213,7 +241,7 @@ class SpriteContainers {
             throw new Error('Container geometry requires an updated Blockdia renderer');
         }
         container.geometry = normalized;
-        this.sync();
+        this.sync(null, path);
         return true;
     }
 
@@ -500,11 +528,15 @@ class SpriteContainers {
             const suffix = path.slice(source.length);
             const renamed = destination ? destination + suffix : suffix.slice(2);
             if (renamed) {
-                if (!next.has(renamed)) next.set(renamed, value);
+                // Reject a collision before publishing any paths or rewriting menu references.
+                // Empty folders no longer exist in the project, even if a stale definition remains.
+                if (next.has(renamed) && this._hasOriginal(renamed)) return false;
+                next.set(renamed, value);
                 renamedPaths.set(path, renamed);
             }
         }
         this.definitions = next;
+        this._clearMembers();
         const blocks = new Set(this.runtime.targets.map(target => target.blocks));
         for (const blockContainer of blocks) {
             blockContainer.updateContainerReferences(renamedPaths);
@@ -515,52 +547,85 @@ class SpriteContainers {
                 value.path = destination ? destination + suffix : suffix.slice(2);
             }
         }
+        this._refreshCloneAncestors();
+        return true;
+    }
+
+    // Converting a folder or moving one can add or remove external parents.
+    // Keep the cloned subtree itself independent of the current source definition.
+    _refreshCloneAncestors () {
+        if (!this.cloneDefinitions.size) return;
         for (const target of this.runtime.targets) {
             const paths = target._containerClonePaths;
             if (!paths) continue;
             const rootIndex = paths.findIndex(path => this.cloneDefinitions.has(path));
             if (rootIndex < 0) continue;
-            // Runtime instances keep their own subtree. Their external ancestors
-            // must follow the moved folder, including newly entered or left parents.
             const root = this.cloneDefinitions.get(paths[rootIndex]);
             target._containerClonePaths = ancestors(root.path).filter(path => this.definitions.has(path))
                 .concat(paths.slice(rootIndex));
         }
     }
 
-    sync (extraTarget) {
+    _appearance (id) {
+        const {matrix} = this._members.get(id);
+        const {effects, clip, geometry} = this.definitions.get(id) || this.cloneDefinitions.get(id);
+        return {id, matrix, effects, clip, geometry: geometry || null};
+    }
+
+    // Compute a world matrix once per affected container. Ancestors outside
+    // the changed subtree keep their cached matrix, even for nested instances.
+    _syncMatrix (target, definitions, changedPath, updated) {
+        let matrix = Transform.identity;
+        let affected = !changedPath;
+        for (const container of definitions) {
+            const id = container.id;
+            let entry = this._members.get(id);
+            if (!entry) {
+                entry = {targets: [], matrix: null, hasOriginal: false};
+                this._members.set(id, entry);
+            }
+            if (!changedPath) {
+                entry.targets.push(target);
+                if (target.isOriginal) entry.hasOriginal = true;
+            }
+            if (id === changedPath) affected = true;
+            if (affected && !updated.has(id)) {
+                entry.matrix = Transform.multiply(matrix, this._localMatrix(container));
+                updated.add(id);
+            }
+            matrix = entry.matrix;
+        }
+        return matrix;
+    }
+
+    sync (extraTarget, changedPath = null, visibilityOnly = false) {
         if (this.depth || this.syncing ||
             (!this.definitions.size && !this.cloneDefinitions.size && !this.active)) return;
         this.active = this.definitions.size > 0 || this.cloneDefinitions.size > 0;
         this.syncing = true;
         try {
-            const targets = this.runtime.targets.slice();
-            if (extraTarget && !targets.includes(extraTarget)) targets.push(extraTarget);
+            const renderer = this.runtime.renderer;
+            // reorderTarget replaces the list, changing the order of overlapping pen strokes.
+            const partial = this._syncedTargets === this.runtime.targets && this._syncedRenderer === renderer &&
+                this._members.has(changedPath);
+            const targets = partial ? this._members.get(changedPath).targets : this.runtime.targets.slice();
+            if (!partial) this._clearMembers();
+            const pendingTarget = extraTarget && !targets.includes(extraTarget);
+            if (pendingTarget) targets.push(extraTarget);
             const memberships = [];
             const changedTargets = [];
-            const appearances = new Map();
-            const used = new Set();
+            const updated = new Set();
             for (const target of targets) {
                 if (target.isStage) continue;
                 const definitions = this._getTargetContainers(target);
-                const containers = definitions.map(container => container.id);
-                containers.forEach(id => used.add(id));
                 const visible = definitions.every(container => container.visible);
                 if (target._containerVisible !== visible) {
                     target._containerVisible = visible;
                     target.updateContainerVisibility();
                 }
+                if (partial && visibilityOnly) continue;
                 const drawables = target.getDrawableIDs();
-                const matrix = definitions.reduce((parent, container) => {
-                    const world = Transform.multiply(parent,
-                        this._localMatrix(container));
-                    appearances.set(container.id, {id: container.id,
-                        matrix: world,
-                        effects: container.effects,
-                        clip: container.clip,
-                        geometry: container.geometry});
-                    return world;
-                }, Transform.identity);
+                const matrix = this._syncMatrix(target, definitions, partial ? changedPath : null, updated);
                 const geometries = definitions.map(c => [c.id, c.geometry]);
                 const previousGeometry = target._containerGeometries;
                 const changed = !target._containerTransform || !previousGeometry ||
@@ -573,8 +638,7 @@ class SpriteContainers {
                 const previousPosition = changed && target._containerTransform && target.onTargetMoved ?
                     target.getWorldPosition() : null;
                 target._containerTransform = matrix;
-                const renderer = this.runtime.renderer;
-                if (renderer) {
+                if (renderer && (!partial || changed)) {
                     drawables.forEach(id => renderer.updateDrawableParentTransform(id, matrix));
                 }
                 if (previousPosition) {
@@ -586,25 +650,45 @@ class SpriteContainers {
                 }
                 // Publish visual changes only after renderer geometry and memberships are synchronized.
                 if (changed) changedTargets.push(target);
+                if (partial) continue;
                 const bubble = target.getCustomState('Scratch.looks');
                 if (bubble && bubble.drawableId !== null) drawables.push(bubble.drawableId);
-                memberships.push({containers, drawables});
+                memberships.push({containers: definitions.map(c => c.id), drawables});
             }
-            for (const id of this.cloneDefinitions.keys()) {
-                if (!used.has(id)) {
-                    this.cloneReferences.delete(this.cloneDefinitions.get(id).publicId);
-                    this.cloneDefinitions.delete(id);
+            if (!partial) {
+                for (const id of this.cloneDefinitions.keys()) {
+                    if (!this._members.has(id)) {
+                        this.cloneReferences.delete(this.cloneDefinitions.get(id).publicId);
+                        this.cloneDefinitions.delete(id);
+                    }
                 }
             }
-            const renderer = this.runtime.renderer;
-            if (renderer) {
-                renderer.setDrawableContainerAppearances(Array.from(appearances.values()));
-                renderer.setDrawableContainerPaths(StageLayering.SPRITE_LAYER, memberships);
-                this.refreshExecutableOrder();
+            if (renderer && !(partial && visibilityOnly)) {
+                if (partial && renderer.updateDrawableContainerAppearances) {
+                    renderer.updateDrawableContainerAppearances(Array.from(updated, id => this._appearance(id)));
+                } else {
+                    const states = Array.from(this._members.keys(), id => this._appearance(id));
+                    renderer.setDrawableContainerAppearances(states);
+                }
+                if (!partial) {
+                    renderer.setDrawableContainerPaths(StageLayering.SPRITE_LAYER, memberships);
+                    this.refreshExecutableOrder();
+                }
+            }
+            // initDrawable runs before addTarget. Do not retain a provisional member.
+            if (pendingTarget) {
+                this._clearMembers();
+            } else if (this.active) {
+                this._syncedTargets = this.runtime.targets;
+                this._syncedRenderer = renderer;
             }
             changedTargets.forEach(target => target.emitVisualChange());
             this.runtime.requestRedraw();
             this.runtime.requestContainersUpdate();
+        } catch (error) {
+            // A failed renderer call can leave both memberships and matrices incomplete.
+            this._clearMembers();
+            throw error;
         } finally {
             this.syncing = false;
         }
